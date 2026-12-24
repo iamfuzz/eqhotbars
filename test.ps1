@@ -67,8 +67,8 @@ Check 'mount swapped in' ($t -match "Page1Button5=M-1,A2902,[^,]+,166853,,Bestow
 $plan.Log | ForEach-Object { "       $_" }
 
 '--- scaling and new macro'
-$r = Convert-UiLine 'XPos1600x829' '800' '1600x829' '1920x1080'
-Check 'position scaled' ($r[0] -eq 'XPos1920x1080' -and $r[1] -eq '960')
+Check 'centred window stays centred' ((Move-Window 700 200 1600 1920) -eq 860)
+Check 'window kept on a smaller screen' ((Move-Window 1300 300 1600 1024) -eq 724)
 $m = @{ Name = 'Follow'; Lines = '/target Abc', '/pause 3', '/follow'; Page = 3; Button = 2; Bar = 2; Slot = 4 }
 $plan = New-ApplyPlan -EqPath $fake -StorePath $store -Setup $setup -Char $to -Parts @() -Macro $m
 Check 'new macro and its button' ($plan.Files[$p.Char] -match 'Page3Button2Line3=/follow' -and $plan.Files[$p.Char] -match 'Page1Button4=E25,@-1')
@@ -93,7 +93,7 @@ $plan = New-ApplyPlan -EqPath $fake -StorePath $store -Setup $odd -Char $fresh -
 $t = $plan.Files[(Get-CharPaths $fake $fresh).Ui]
 Check 'main layout is used, not the stale one' ($t -match 'XPos1600x829=800\r\nYPos1600x829=829')
 Check 'window with only the main size is converted' ($t -match '\[WinB\]\r\nXPos1600x829=100')
-Check 'window with only another size is scaled' ($t -match '\[WinC\]\r\nXPos1600x829=800')
+Check 'window with only another size is moved' ($t -match '\[WinC\]\r\nXPos1600x829=800')
 Check 'preview names both sizes' ([bool]($plan.Log -match 'made at 1600x837, written for 1600x829'))
 
 '--- hotbar windows on a smaller screen'
@@ -111,6 +111,12 @@ $t = $plan.Files[(Get-CharPaths $fake $fresh).Ui]
 Check 'bars keep their size' ([regex]::Matches($t, '(?m)^Width1360x705=517\r?$').Count -eq 4 -and [regex]::Matches($t, '(?m)^Height1360x705=52\r?$').Count -eq 4)
 $ys = [regex]::Matches($t, '(?m)^YPos1360x705=(\d+)') | ForEach-Object { [int]$_.Groups[1].Value }
 Check 'bars stay stacked without overlapping' (($ys -join ',') -eq '497,549,601,652')
+
+'--- fixed-size dialog on a smaller screen'
+$odd.UiSections = @([pscustomobject]@{ Name = 'SocialEditWnd'; Lines = 'XPos1600x837=552', 'YPos1600x837=244', 'Width1600x837=355', 'Height1600x837=240' })
+$plan = New-ApplyPlan -EqPath $fake -StorePath $store -Setup $odd -Char $fresh -Parts 'Windows'
+$t = $plan.Files[(Get-CharPaths $fake $fresh).Ui]
+Check 'dialog keeps its size' ($t -match '(?m)^Width1360x705=355\r?$' -and $t -match '(?m)^Height1360x705=240\r?$')
 
 '--- setups from another computer'
 $script:DriveRoots = @("$Work\drive")

@@ -316,18 +316,6 @@ function Get-Setups([string]$StorePath) {
 
 # ---------- Apply ----------
 
-function Convert-UiLine([string]$Key, [string]$Value, [string]$From, [string]$To) {
-    if (-not $From -or -not $To -or $From -eq $To -or -not $Key.EndsWith($From)) { return @($Key, $Value) }
-    $base = $Key.Substring(0, $Key.Length - $From.Length)
-    $a = $From -split 'x'; $b = $To -split 'x'
-    $n = 0
-    if ([int]::TryParse($Value, [ref]$n) -and $n -gt 0) {
-        if ($base -match '^(Restore)?(XPos|Width)$') { $Value = [string][int][Math]::Round($n * [double]$b[0] / [double]$a[0]) }
-        elseif ($base -match '^(Restore)?(YPos|Height)$') { $Value = [string][int][Math]::Round($n * [double]$b[1] / [double]$a[1]) }
-    }
-    return @("$base$To", $Value)
-}
-
 function Merge-Hotbars($Setup, $Target, $Inventory, $Mounts, [string]$CharKey, [scriptblock]$ConfirmMount, [scriptblock]$ChooseMount, $Log) {
     $source = @($Setup.CharSections | Where-Object { $_.Name -match '^HotButtons\d*$' })
     if (-not $source.Count) { $Log.Add('Hotbars: the saved setup has none; yours are kept.'); return }
@@ -398,17 +386,18 @@ function Merge-Hotbars($Setup, $Target, $Inventory, $Mounts, [string]$CharKey, [
     }
 }
 
-# New position, along one axis, for a window whose size stays the same: keep its distance from the
-# near edge, the far edge or the middle, whichever it is closest to. Neighbours stay side by side.
-function Move-FixedWindow([int]$Pos, [int]$Length, [int]$From, [int]$To) {
+# New position, along one axis, on a different screen size. EverQuest windows are a fixed number of
+# pixels, so sizes are never scaled: a window keeps its distance from the near edge, the far edge or
+# the middle, whichever it is closest to, and is kept on screen.
+function Move-Window([int]$Pos, [int]$Length, [int]$From, [int]$To) {
     $middle = $Pos + $Length / 2
     $shift = if ($middle -lt $From / 3) { 0 } elseif ($middle -gt 2 * $From / 3) { $To - $From } else { ($To - $From) / 2 }
-    return [Math]::Max(0, [int][Math]::Round($Pos + $shift))
+    return [Math]::Max(0, [int][Math]::Round([Math]::Min($Pos + $shift, $To - $Length)))
 }
 
-# One window's settings, with its positions and sizes worked out for each screen size in $To.
+# One window's settings, with its position worked out for each screen size in $To.
 # $From is the size the layout was really made at; a window without it uses what it has.
-function Convert-UiSection($Lines, [string]$From, [string[]]$To, [string]$Fallback, [switch]$FixedSize) {
+function Convert-UiSection($Lines, [string]$From, [string[]]$To, [string]$Fallback) {
     $out = [ordered]@{}; $sized = [ordered]@{}
     $pairs = ConvertTo-Pairs $Lines
     foreach ($k in $pairs.Keys) {
@@ -421,11 +410,6 @@ function Convert-UiSection($Lines, [string]$From, [string[]]$To, [string]$Fallba
         foreach ($base in $sized.Keys) {
             $have = $sized[$base]
             $src = @($From, $size, $Fallback | Where-Object { $_ -and $have.Contains($_) }) + @($have.Keys) | Select-Object -First 1
-            if (-not $FixedSize) {
-                $r = Convert-UiLine "$base$src" $have[$src] $src $size
-                $out[$r[0]] = $r[1]
-                continue
-            }
             $value = $have[$src]
             if ($src -ne $size -and $base -match '^(Restore)?([XY])Pos$') {
                 $length = "$($matches[1])$(@{ X = 'Width'; Y = 'Height' }[$matches[2]])"
@@ -433,7 +417,7 @@ function Convert-UiSection($Lines, [string]$From, [string[]]$To, [string]$Fallba
                 $n = 0
                 if ([int]::TryParse($value, [ref]$n) -and $n -gt 0) {
                     $len = if ($sized.Contains($length)) { [int]$sized[$length][$src] } else { 0 }
-                    $value = [string](Move-FixedWindow $n $len ($src -split 'x')[$axis] ($size -split 'x')[$axis])
+                    $value = [string](Move-Window $n $len ($src -split 'x')[$axis] ($size -split 'x')[$axis])
                 }
             }
             $out["$base$size"] = $value
@@ -539,8 +523,7 @@ function New-ApplyPlan {
             if (($isChat -and $Parts -notcontains 'Chat') -or (-not $isChat -and $Parts -notcontains 'Windows')) { continue }
             if ($sec.Name -eq 'ChatManager' -or -not (Get-Section $ui $sec.Name)) { Set-SectionLines $ui $sec.Name @() }
             if ($sec.Name -eq 'ChatManager') { Set-SectionLines $ui $sec.Name $sec.Lines; continue }
-            # Hotbar buttons are a fixed number of pixels; a narrower window wraps them onto more rows.
-            $new = Convert-UiSection $sec.Lines $from $to $Setup.Resolution -FixedSize:($sec.Name -match '^HotButtonWnd\d*$')
+            $new = Convert-UiSection $sec.Lines $from $to $Setup.Resolution
             foreach ($k in $new.Keys) { Set-IniKey $ui $sec.Name $k $new[$k] }
         }
         if ($from) { $log.Add("Window layout: made at $from, written for $($to -join ' and ').") }
