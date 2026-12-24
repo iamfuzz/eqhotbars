@@ -96,6 +96,22 @@ Check 'window with only the main size is converted' ($t -match '\[WinB\]\r\nXPos
 Check 'window with only another size is scaled' ($t -match '\[WinC\]\r\nXPos1600x829=800')
 Check 'preview names both sizes' ([bool]($plan.Log -match 'made at 1600x837, written for 1600x829'))
 
+'--- hotbar windows on a smaller screen'
+$i = 0
+$bars = foreach ($y in 629, 681, 733, 784) {
+    $i++
+    [pscustomobject]@{ Name = "HotButtonWnd$i"; Lines = 'XPos1600x837=-1', "YPos1600x837=$y", 'Width1600x837=517', 'Height1600x837=52' }
+}
+$odd.UiSections = @($bars)
+$client = Read-Ini "$fake\eqclient.ini"
+foreach ($kv in @{ WindowedWidth = '1360'; WindowedHeight = '705' }.GetEnumerator()) { Set-IniKey $client 'VideoMode' $kv.Key $kv.Value }
+[IO.File]::WriteAllText("$fake\eqclient.ini", (ConvertTo-IniText $client), $script:Enc)
+$plan = New-ApplyPlan -EqPath $fake -StorePath $store -Setup $odd -Char $fresh -Parts 'Windows'
+$t = $plan.Files[(Get-CharPaths $fake $fresh).Ui]
+Check 'bars keep their size' ([regex]::Matches($t, '(?m)^Width1360x705=517\r?$').Count -eq 4 -and [regex]::Matches($t, '(?m)^Height1360x705=52\r?$').Count -eq 4)
+$ys = [regex]::Matches($t, '(?m)^YPos1360x705=(\d+)') | ForEach-Object { [int]$_.Groups[1].Value }
+Check 'bars stay stacked without overlapping' (($ys -join ',') -eq '497,549,601,652')
+
 '--- setups from another computer'
 $script:DriveRoots = @("$Work\drive")
 $theirs = "$Work\drive\Other computers\Other PC\Documents"
