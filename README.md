@@ -9,7 +9,12 @@ Download the zip from Releases, unzip it, and double-click `EQHotbars.cmd`.
 2. Copy this folder to `My Drive\EQHotbars\app` (first PC only; Drive syncs it to the others).
 3. Run `EQHotbars.cmd` from there. Setups are kept in `My Drive\EQHotbars`.
 
-Use **My Drive** (usually `G:\My Drive`). Backing up a PC's Documents folder to Drive does not copy those files to your other PCs.
+**My Drive** (usually `G:\My Drive`) is the simplest place to keep setups; see below for backed-up folders.
+
+## Setups from other PCs
+If a PC saves into a folder that Google Drive backs up (such as Documents) instead of My Drive, other PCs
+find it under Drive's **Other computers** and list it with that computer's name. The setups folder must be
+the backed-up folder itself or directly inside it. Saving always goes to this PC's own setups folder.
 
 ## Use
 EverQuest keeps settings in memory and writes them to its files later, so the app warns you before

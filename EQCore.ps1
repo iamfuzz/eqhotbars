@@ -4,6 +4,7 @@ $script:Enc = [Text.Encoding]::GetEncoding(1252)
 $script:LootKinds = 'AN', 'Nvr', 'Rnd'
 $script:ChatSection = '^(ChatManager|MainChat|ChatWindow|Chat \d+)$'
 $script:MountNamePattern = '\b(saddle|bridle|reins|whistle|drum)\b'
+$script:DriveRoots = $null    # where to look for Google Drive; $null = every drive on this PC
 
 # ---------- Running game ----------
 
@@ -131,6 +132,17 @@ function Get-Resolution([string]$EqPath, $UiIni) {
     return @{ Here = $here; InUi = $common; HasHere = ($here -and $found.ContainsKey($here)) }
 }
 
+# The screen size most windows in a layout are stored under. eqclient.ini can be out of date
+# (a maximized window is one cause to suspect), so the layout itself is the better guide.
+function Get-MainSize($Sections, [string]$Preferred) {
+    $count = @{}
+    foreach ($s in $Sections) { foreach ($l in $s.Lines) { if ($l -match '^XPos(\d+x\d+)=') { $count[$matches[1]] = 1 + $count[$matches[1]] } } }
+    if (-not $count.Count) { return $Preferred }
+    $most = ($count.Values | Measure-Object -Maximum).Maximum
+    if ($Preferred -and $count[$Preferred] -eq $most) { return $Preferred }
+    return $count.Keys | Where-Object { $count[$_] -eq $most } | Sort-Object | Select-Object -First 1
+}
+
 # ---------- Hotbar buttons ----------
 
 function ConvertFrom-Button([string]$Value) {
@@ -154,9 +166,49 @@ function Get-ItemButtons($CharIni) {
     }
 }
 
+# ---------- Setups saved by other computers ----------
+
+# Google Drive shows folders backed up by other PCs under "Other computers\<PC name>".
+# Returns those that hold saved setups. They are only read, never written.
+function Get-OtherStores([string]$StorePath) {
+    $roots = $script:DriveRoots
+    if ($null -eq $roots) { $roots = @(Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Root }) }
+    foreach ($root in $roots) {
+        # A PC saving somewhere else still needs what was saved to My Drive.
+        $shared = Join-Path $root 'My Drive\EQHotbars'
+        if ($shared -ne $StorePath -and (Test-Path -LiteralPath (Join-Path $shared 'setups'))) {
+            [pscustomobject]@{ Computer = 'My Drive'; Path = $shared }
+        }
+        $others = Join-Path $root 'Other computers'
+        foreach ($pc in Get-ChildItem -LiteralPath $others -Directory -ErrorAction SilentlyContinue) {
+            # The backed-up folder is the setups folder itself, or has it one level down.
+            $folders = @(Get-ChildItem -LiteralPath $pc.FullName -Directory -ErrorAction SilentlyContinue)
+            $folders += @($folders | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Directory -ErrorAction SilentlyContinue })
+            foreach ($f in $folders) {
+                if ($f.FullName -ne $StorePath -and (Test-Path -LiteralPath (Join-Path $f.FullName 'setups'))) {
+                    [pscustomobject]@{ Computer = $pc.Name; Path = $f.FullName }
+                }
+            }
+        }
+    }
+}
+
 # ---------- Mount list (shared through the storage folder) ----------
 
+# This PC's list, plus anything other computers have added.
 function Read-Mounts([string]$StorePath) {
+    $m = Read-MountFile $StorePath
+    foreach ($o in @(Get-OtherStores $StorePath)) {
+        if (-not (Test-Path -LiteralPath (Join-Path $o.Path 'mounts.json'))) { continue }
+        $theirs = Read-MountFile $o.Path
+        foreach ($x in $theirs.Mounts) { if ($m.NotMounts -notcontains $x.Id) { Add-Mount $m $x.Id $x.Name $x.Icon } }
+        foreach ($id in $theirs.NotMounts) { if (-not (Find-Mount $m $id '') -and $m.NotMounts -notcontains $id) { [void]$m.NotMounts.Add($id) } }
+        foreach ($k in @($theirs.Choices.Keys)) { if (-not $m.Choices.ContainsKey($k)) { $m.Choices[$k] = $theirs.Choices[$k] } }
+    }
+    return $m
+}
+
+function Read-MountFile([string]$StorePath) {
     $m = @{ Mounts = (New-Object System.Collections.ArrayList); NotMounts = (New-Object System.Collections.ArrayList); Choices = @{} }
     $path = Join-Path $StorePath 'mounts.json'
     if (Test-Path -LiteralPath $path) {
@@ -209,13 +261,14 @@ function Save-Setup {
     $ci = Read-Ini $paths.Char
     $ui = Read-Ini $paths.Ui
     $res = Get-Resolution $EqPath $ui
+    $size = Get-MainSize $ui $res.Here
     $setup = [ordered]@{
         Version = 1
         Class = $Char.Class
         Source = $Char.Name
         Server = $Char.Server
         SavedAt = (Get-Date -Format 's')
-        Resolution = $(if ($res.HasHere) { $res.Here } else { $res.InUi })
+        Resolution = $size
         CharSections = @($ci | Where-Object { $_.Name -match '^(Socials|HotButtons\d*)$' } | ForEach-Object { @{ Name = $_.Name; Lines = @($_.Lines) } })
         UiSections = @($ui | Where-Object { $null -ne $_.Name } | ForEach-Object { @{ Name = $_.Name; Lines = @($_.Lines) } })
         Loot = @{}
@@ -242,10 +295,23 @@ function Save-Setup {
     return $setup
 }
 
+# This PC's setups and those from other computers, newest first within each class.
+# Computer is empty for this PC's own.
 function Get-Setups([string]$StorePath) {
-    Get-ChildItem -LiteralPath (Join-Path $StorePath 'setups') -Filter *.json -File -ErrorAction SilentlyContinue | ForEach-Object {
-        Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+    $stores = @([pscustomobject]@{ Computer = ''; Path = $StorePath }) + @(Get-OtherStores $StorePath)
+    $seen = @{}
+    $all = foreach ($store in $stores) {
+        Get-ChildItem -LiteralPath (Join-Path $store.Path 'setups') -Filter *.json -File -ErrorAction SilentlyContinue | ForEach-Object {
+            # Other folders named "setups" may hold unrelated or half-synced files; skip those.
+            try { $s = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return }
+            if (-not ($s.Class -and $s.Source -and $s.SavedAt -and $s.CharSections)) { return }
+            $key = "$($s.Class)|$($s.Source)|$($s.SavedAt)"
+            if ($seen[$key]) { return }
+            $seen[$key] = $true
+            $s | Add-Member -NotePropertyName Computer -NotePropertyValue $store.Computer -PassThru
+        }
     }
+    $all | Sort-Object Class, @{ Expression = 'SavedAt'; Descending = $true }
 }
 
 # ---------- Apply ----------
@@ -332,6 +398,28 @@ function Merge-Hotbars($Setup, $Target, $Inventory, $Mounts, [string]$CharKey, [
     }
 }
 
+# One window's settings, with its positions and sizes worked out for each screen size in $To.
+# $From is the size the layout was really made at; a window without it uses what it has.
+function Convert-UiSection($Lines, [string]$From, [string[]]$To, [string]$Fallback) {
+    $out = [ordered]@{}; $sized = [ordered]@{}
+    $pairs = ConvertTo-Pairs $Lines
+    foreach ($k in $pairs.Keys) {
+        if ($k -match '^(.*\D)(\d+x\d+)$') {
+            if (-not $sized.Contains($matches[1])) { $sized[$matches[1]] = [ordered]@{} }
+            $sized[$matches[1]][$matches[2]] = $pairs[$k]
+        } else { $out[$k] = $pairs[$k] }
+    }
+    foreach ($size in $To) {
+        foreach ($base in $sized.Keys) {
+            $have = $sized[$base]
+            $src = @($From, $size, $Fallback | Where-Object { $_ -and $have.Contains($_) }) + @($have.Keys) | Select-Object -First 1
+            $r = Convert-UiLine "$base$src" $have[$src] $src $size
+            $out[$r[0]] = $r[1]
+        }
+    }
+    return $out
+}
+
 # Builds the new file contents without writing anything.
 function New-ApplyPlan {
     param(
@@ -413,22 +501,26 @@ function New-ApplyPlan {
         $ui = Read-Ini $paths.Ui
         $before = ConvertTo-IniText $ui
         $res = Get-Resolution $EqPath $ui
-        $to = if ($res.Here) { $res.Here } else { $res.InUi }
-        $from = $Setup.Resolution
+        $from = Get-MainSize $Setup.UiSections $Setup.Resolution
+        $mine = Get-MainSize $ui $res.Here
+        if (-not (Test-Path -LiteralPath $paths.Ui)) {
+            # A character new to this PC: go by the layout used here most recently.
+            foreach ($f in Get-ChildItem -LiteralPath $EqPath -Filter UI_*.ini -File | Sort-Object LastWriteTime -Descending) {
+                $mine = Get-MainSize (Read-Ini $f.FullName) $res.Here
+                if ($mine) { break }
+            }
+        }
+        $to = @($res.Here, $mine | Where-Object { $_ } | Select-Object -Unique)
+        if (-not $to.Count) { $to = @($from) }
         foreach ($sec in @($Setup.UiSections)) {
             $isChat = $sec.Name -match $script:ChatSection
             if (($isChat -and $Parts -notcontains 'Chat') -or (-not $isChat -and $Parts -notcontains 'Windows')) { continue }
             if ($sec.Name -eq 'ChatManager' -or -not (Get-Section $ui $sec.Name)) { Set-SectionLines $ui $sec.Name @() }
-            $pairs = ConvertTo-Pairs $sec.Lines
-            $exact = @{}; foreach ($k in $pairs.Keys) { if ($to -and $k.EndsWith($to)) { $exact[$k] = $true } }
             if ($sec.Name -eq 'ChatManager') { Set-SectionLines $ui $sec.Name $sec.Lines; continue }
-            foreach ($k in $pairs.Keys) {
-                $r = Convert-UiLine $k $pairs[$k] $from $to
-                if ($r[0] -ne $k -and $exact[$r[0]]) { continue }
-                Set-IniKey $ui $sec.Name $r[0] $r[1]
-            }
+            $new = Convert-UiSection $sec.Lines $from $to $Setup.Resolution
+            foreach ($k in $new.Keys) { Set-IniKey $ui $sec.Name $k $new[$k] }
         }
-        if ($from -and $to -and $from -ne $to) { $log.Add("Window layout scaled from $from to $to.") }
+        if ($from) { $log.Add("Window layout: made at $from, written for $($to -join ' and ').") }
         if ($Parts -contains 'Windows') { $log.Add('Window positions and sizes: included.') }
         if ($Parts -contains 'Chat') { $log.Add('Chat windows and routing: included.') }
         if ((ConvertTo-IniText $ui) -cne $before) { $files[$paths.Ui] = ConvertTo-IniText $ui }

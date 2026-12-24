@@ -119,9 +119,9 @@ function Update-Lists {
     foreach ($c in $script:chars) { [void]$saveChar.Items.Add("$($c.Name) ($($c.Class), $($c.Server))") }
     $script:setups = @(Get-Setups $storeBox.Text)
     $setupBox.Items.Clear()
-    foreach ($s in $script:setups) { [void]$setupBox.Items.Add("$($s.Class) - from $($s.Source), saved $($s.SavedAt -replace 'T', ' ')") }
+    foreach ($s in $script:setups) { $where = if ($s.Computer) { " on $($s.Computer)" }; [void]$setupBox.Items.Add("$($s.Class) - from $($s.Source), saved $($s.SavedAt -replace 'T', ' ')$where") }
     if ($setupBox.Items.Count) { $setupBox.SelectedIndex = 0 } else { $targetBox.Items.Clear() }
-    $warn.Text = if ($storeBox.Text -match 'My Drive') { '' } else { 'Not a Google Drive folder, so other PCs will not see these setups.' }
+    $warn.Text = if ($storeBox.Text -match 'My Drive') { '' } else { 'Not in My Drive: other PCs see these only if Google Drive backs up this folder.' }
 }
 
 function Update-Targets {
@@ -192,7 +192,7 @@ $saveBtn.Add_Click({ Invoke-Safely {
     if ($saveChar.SelectedIndex -lt 0) { throw 'Pick a character.' }
     $c = $script:chars[$saveChar.SelectedIndex]
     if (-not (Confirm-EqRunning 'Save')) { return }
-    $existing = $script:setups | Where-Object Class -eq $c.Class
+    $existing = $script:setups | Where-Object { $_.Class -eq $c.Class -and -not $_.Computer }
     if ($existing) {
         $a = [Windows.Forms.MessageBox]::Show("Replace the saved $($c.Class) setup (from $($existing.Source)) with $($c.Name)'s?", 'EQ Hotbars', 'YesNo', 'Question')
         if ($a -ne 'Yes') { return }

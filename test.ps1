@@ -9,6 +9,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'EQCore.ps1')
+$script:DriveRoots = @()    # keep real Google Drive contents out of the tests
 $fake = Join-Path $Work 'eq'; $store = Join-Path $Work 'store'; $backup = Join-Path $Work 'backup'
 New-Item -ItemType Directory -Force "$fake\userdata" | Out-Null
 Copy-Item "$EqPath\*_${Server}_*.ini", "$EqPath\eqclient.ini" $fake
@@ -76,6 +77,40 @@ $new = [pscustomobject]@{ Name = 'Newguy'; Server = $Server; Class = 'WAR' }
 $plan = New-ApplyPlan -EqPath $fake -StorePath $store -Setup $setup -Char $new -Parts $all
 [void](Invoke-ApplyPlan $plan $store $backup)
 Check 'character with no files yet' (Test-Path (Get-CharPaths $fake $new).Ui)
+
+'--- layout made at a different size than eqclient.ini said'
+$odd = [pscustomobject]@{ Class = 'WAR'; Resolution = '1024x705'; CharSections = @(); Loot = @{}; TextColors = @()
+    UiSections = @(
+        [pscustomobject]@{ Name = 'WinA'; Lines = 'XPos1600x837=800', 'YPos1600x837=837', 'XPos1024x705=10', 'Show=1' },
+        [pscustomobject]@{ Name = 'WinB'; Lines = @('XPos1600x837=100') },
+        [pscustomobject]@{ Name = 'WinD'; Lines = @('XPos1600x837=200') },
+        [pscustomobject]@{ Name = 'WinC'; Lines = @('XPos1024x705=512') }) }
+$client = Read-Ini "$fake\eqclient.ini"
+foreach ($kv in @{ Fullscreen = '0'; WindowedWidth = '1600'; WindowedHeight = '829' }.GetEnumerator()) { Set-IniKey $client 'VideoMode' $kv.Key $kv.Value }
+[IO.File]::WriteAllText("$fake\eqclient.ini", (ConvertTo-IniText $client), $script:Enc)
+$fresh = [pscustomobject]@{ Name = 'Fresh'; Server = $Server; Class = 'WAR' }
+$plan = New-ApplyPlan -EqPath $fake -StorePath $store -Setup $odd -Char $fresh -Parts 'Windows'
+$t = $plan.Files[(Get-CharPaths $fake $fresh).Ui]
+Check 'main layout is used, not the stale one' ($t -match 'XPos1600x829=800\r\nYPos1600x829=829')
+Check 'window with only the main size is converted' ($t -match '\[WinB\]\r\nXPos1600x829=100')
+Check 'window with only another size is scaled' ($t -match '\[WinC\]\r\nXPos1600x829=800')
+Check 'preview names both sizes' ([bool]($plan.Log -match 'made at 1600x837, written for 1600x829'))
+
+'--- setups from another computer'
+$script:DriveRoots = @("$Work\drive")
+$theirs = "$Work\drive\Other computers\Other PC\Documents"
+New-Item -ItemType Directory -Force "$theirs\setups" | Out-Null
+'{"Class":"RNG","Source":"Someone","SavedAt":"2026-01-01T00:00:00","CharSections":[{"Name":"Socials","Lines":[]}]}' | Set-Content "$theirs\setups\RNG.json"
+'not json' | Set-Content "$theirs\setups\junk.json"
+'{"Mounts":[{"Id":777,"Name":"Far Drum","Icon":"A1"}],"NotMounts":[],"Choices":{}}' | Set-Content "$theirs\mounts.json"
+$found = @(Get-Setups $store)
+$rng = @($found | Where-Object Class -eq 'RNG')
+Check 'their setup is listed with the computer name' ($rng.Count -eq 1 -and $rng[0].Computer -eq 'Other PC')
+Check 'own setup still listed as own' (@($found | Where-Object { $_.Class -eq 'WAR' -and -not $_.Computer }).Count -eq 1)
+Check 'their mounts are merged' ([bool](Find-Mount (Read-Mounts $store) 777 'Far Drum'))
+New-Item -ItemType Directory -Force "$Work\drive\My Drive\EQHotbars\setups" | Out-Null
+'{"Class":"CLR","Source":"Someone","SavedAt":"2026-01-01T00:00:00","CharSections":[{"Name":"Socials","Lines":[]}]}' | Set-Content "$Work\drive\My Drive\EQHotbars\setups\CLR.json"
+Check 'My Drive setups are listed when saving elsewhere' (@(Get-Setups $store | Where-Object { $_.Class -eq 'CLR' -and $_.Computer -eq 'My Drive' }).Count -eq 1)
 
 '--- running game warning'
 foreach ($a in 'Save', 'Apply', 'Undo') { Check "warning text for $a" ((Get-EqWarning $a) -match 'in memory') }
